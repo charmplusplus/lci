@@ -16,6 +16,20 @@ class backlog_queue_t
       nentries.val.store(0, std::memory_order_relaxed);
     }
   }
+  // Resize to a new rank count after a membership change. The queue has to be
+  // drained first: an entry names a rank in the old numbering, which means
+  // nothing once the peers have been renumbered.
+  void resize(int new_rank_n)
+  {
+    LCI_Assert(backlog_queue.empty(),
+               "backlog queue is not empty at membership change\n");
+    nentries_per_rank =
+        std::vector<padded_atomic_t<size_t>>(static_cast<size_t>(new_rank_n));
+    for (auto& nentries : nentries_per_rank) {
+      nentries.val.store(0, std::memory_order_relaxed);
+    }
+    set_empty(true);
+  }
   ~backlog_queue_t()
   {
     LCI_Assert(backlog_queue.empty(), "backlog queue is not empty\n");

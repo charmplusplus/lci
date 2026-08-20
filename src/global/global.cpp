@@ -179,6 +179,48 @@ int get_rank_me() { return g_rank_me; }
 
 int get_rank_n() { return g_rank_n; }
 
+namespace
+{
+device_t resolve_device(device_t device)
+{
+  if (!device.is_empty()) return device;
+  LCI_Assert(!g_default_runtime.is_empty(),
+             "no device given and no runtime to take a default from\n");
+  device_t ret = g_default_runtime.p_impl->default_device;
+  LCI_Assert(!ret.is_empty(),
+             "no device given and the runtime has no default device\n");
+  return ret;
+}
+}  // namespace
+
+std::vector<char> get_endpoint_address(device_t device)
+{
+  return resolve_device(device).p_impl->get_endpoint_address_impl();
+}
+
+void set_rank_info(int new_rank_me, int new_rank_n)
+{
+  LCI_Assert(new_rank_n > 0, "membership change to an empty job\n");
+  LCI_Assert(new_rank_me >= 0 && new_rank_me < new_rank_n,
+             "new rank %d is not within the new membership of %d\n",
+             new_rank_me, new_rank_n);
+  g_rank_me = new_rank_me;
+  g_rank_n = new_rank_n;
+  LCT_set_rank(g_rank_me);
+}
+
+void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
+                       int new_rank_me, device_t device)
+{
+  // The rank the rest of LCI reads changes before the backend rebuilds its
+  // table, so everything the rebuild touches sees the new identity. With
+  // several devices the caller sets it once through set_rank_info and then
+  // reconfigures each device; doing it here as well is harmless and keeps the
+  // single-device case a one-liner.
+  set_rank_info(new_rank_me, static_cast<int>(peer_addrs.size()));
+  resolve_device(device).p_impl->reconfigure_peers(peer_addrs, new_rank_me);
+}
+
 global_attr_t get_g_default_attr() { return g_default_attr; }
 
 void set_g_default_attr(const global_attr_t& attr) { g_default_attr = attr; }

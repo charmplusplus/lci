@@ -665,6 +665,48 @@ int get_rank_me();
 int get_rank_n();
 /**
  * @ingroup LCI_BASIC
+ * @brief Get this process's network endpoint address for a device.
+ * @details The returned blob is what a peer needs in order to address this
+ * process, in a form only the network backend understands. It exists so that a
+ * process joining a running job can be given the addresses of the processes
+ * already in it, and can hand out its own, without a second pass through the
+ * bootstrap. Currently implemented by the OFI backend.
+ * @param device The device to report. Empty means the runtime's default.
+ * @return The address blob.
+ */
+std::vector<char> get_endpoint_address(device_t device = device_t());
+/**
+ * @ingroup LCI_BASIC
+ * @brief Change this process's rank and the job's rank count.
+ * @details For callers that reconfigure several devices and want to set the
+ * new identity once. @ref reconfigure_peers does this itself for the single
+ * device case.
+ */
+void set_rank_info(int new_rank_me, int new_rank_n);
+/**
+ * @ingroup LCI_BASIC
+ * @brief Replace the set of peers a device can address, in place.
+ * @details Changes the membership of a running job without tearing the runtime
+ * down: peers that left are dropped, peers that joined are added, and this
+ * process adopts a new rank. Ranks are positional, so `peer_addrs[i]` is the
+ * address of rank i in the new membership and `peer_addrs.size()` is the new
+ * rank count.
+ *
+ * The caller is responsible for agreeing on the new membership out of band and
+ * for quiescing communication first: every rank must have no operations in
+ * flight and an empty backlog queue, since anything outstanding names a rank in
+ * the old numbering. Every process in both the old and the new membership must
+ * make the same call, and no process may send until all of them have returned.
+ *
+ * @param peer_addrs The new membership, in new rank order, each entry as
+ *        returned by @ref get_endpoint_address on that process.
+ * @param new_rank_me This process's rank in the new membership.
+ * @param device The device to reconfigure. Empty means the runtime's default.
+ */
+void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
+                       int new_rank_me, device_t device = device_t());
+/**
+ * @ingroup LCI_BASIC
  * @brief Get the default global attributes for LCI. The default global
  * attributes contain the default attributes for all resources. It is
  * initialized by @ref global_initialize based on compilation and environment

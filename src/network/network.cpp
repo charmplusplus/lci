@@ -49,6 +49,26 @@ void device_impl_t::free_endpoint(endpoint_t endpoint)
   delete endpoint.p_impl;
 }
 
+void device_impl_t::reconfigure_peers(
+    const std::vector<std::vector<char>>& peer_addrs, int new_rank_me)
+{
+  const int new_rank_n = static_cast<int>(peer_addrs.size());
+  LCI_Assert(new_rank_me >= 0 && new_rank_me < new_rank_n,
+             "new rank %d is not within the new membership of %d\n",
+             new_rank_me, new_rank_n);
+
+  // Rank-indexed state this layer owns, refreshed before the backend renumbers
+  // the peers under it.
+  const int nendpoints = next_endpoint_idx.load(std::memory_order_relaxed);
+  for (int i = 0; i < nendpoints; ++i) {
+    endpoint_t endpoint = endpoints.get(i);
+    if (endpoint.is_empty()) continue;
+    endpoint.get_impl()->reconfigure_peers(new_rank_n);
+  }
+
+  reconfigure_peers_impl(peer_addrs);
+}
+
 endpoint_impl_t::endpoint_impl_t(device_t device_, attr_t attr_)
     : runtime(device_.p_impl->runtime),
       device(device_),

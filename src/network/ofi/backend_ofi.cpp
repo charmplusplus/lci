@@ -339,6 +339,9 @@ ofi_device_impl_t::ofi_device_impl_t(net_context_t context_,
 
   std::vector<char> my_addr(max_addrlen, 0);
   FI_SAFECALL(fi_getname((fid_t)ofi_ep, my_addr.data(), &addrlen));
+  // Keep the blob: a process joining the job later gets it out of band rather
+  // than through the bootstrap all-to-all, which only ran once.
+  my_addr_blob.assign(my_addr.data(), my_addr.data() + addrlen);
   std::vector<char> all_addrs(nranks * max_addrlen);
   bootstrap::allgather(my_addr.data(), all_addrs.data(), max_addrlen);
 
@@ -351,6 +354,41 @@ ofi_device_impl_t::ofi_device_impl_t(net_context_t context_,
                (unsigned long)peer_addrs[i]);
   }
   // LCT_pmi_barrier();
+}
+
+std::vector<char> ofi_device_impl_t::get_endpoint_address_impl()
+{
+  return my_addr_blob;
+}
+
+void ofi_device_impl_t::reconfigure_peers_impl(
+    const std::vector<std::vector<char>>& new_peer_addrs)
+{
+  // The address vector is a flat table, so a membership change is a table
+  // rebuild: drop every current entry, then insert the new membership in its
+  // new rank order. Entries are cheap to insert and carry no connection state
+  // for the endpoint types LCI uses, so keeping the surviving ones would buy
+  // nothing over reinserting them.
+  // Always take the device lock, whatever the configured lock mode: this
+  // rewrites state every other operation on the device reads.
+  ofi_lock_guard_t lock_guard(~0ull, ~0ull, lock);
+
+  if (!peer_addrs.empty()) {
+    int ret = fi_av_remove(ofi_av, peer_addrs.data(),
+                           static_cast<size_t>(peer_addrs.size()), 0);
+    LCI_Assert(ret == 0, "fi_av_remove failed! ret = %d\n", ret);
+  }
+
+  const size_t nranks = new_peer_addrs.size();
+  peer_addrs.assign(nranks, FI_ADDR_UNSPEC);
+  for (size_t i = 0; i < nranks; ++i) {
+    LCI_Assert(new_peer_addrs[i].size() == my_addr_blob.size(),
+               "peer %lu address is %lu bytes, expected %lu\n", i,
+               new_peer_addrs[i].size(), my_addr_blob.size());
+    int ret = fi_av_insert(ofi_av, (void*)new_peer_addrs[i].data(), 1,
+                           &peer_addrs[i], 0, nullptr);
+    LCI_Assert(ret == 1, "fi_av_insert failed! ret = %d\n", ret);
+  }
 }
 
 ofi_device_impl_t::~ofi_device_impl_t()
@@ -459,6 +497,13 @@ ofi_endpoint_impl_t::ofi_endpoint_impl_t(device_t device_, attr_t attr_)
 {
   my_rank = get_rank_me();
   rank_cq_bits = p_ofi_device->rank_from_src ? 0 : (uint64_t)my_rank << 32;
+}
+
+void ofi_endpoint_impl_t::reconfigure_peers_impl()
+{
+  // peer_addrs is a reference to the device's table, so it follows the rebuild
+  // on its own; only the cached rank has to be refreshed.
+  my_rank = get_rank_me();
 }
 
 ofi_endpoint_impl_t::~ofi_endpoint_impl_t() {}

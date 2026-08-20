@@ -127,12 +127,19 @@ class ofi_device_impl_t : public lci::device_impl_t
   size_t post_recvs_impl(void* buffers[], size_t size, size_t count, mr_t mr,
                          void* usesr_contexts[]) override;
 
+  std::vector<char> get_endpoint_address_impl() override;
+  void reconfigure_peers_impl(
+      const std::vector<std::vector<char>>& peer_addrs) override;
+
   struct fi_domain_attr* ofi_domain_attr;
   struct fid_domain* ofi_domain;
   struct fid_ep* ofi_ep;
   struct fid_cq* ofi_cq;
   struct fid_av* ofi_av;
   std::vector<fi_addr_t> peer_addrs;
+  // This endpoint's own fi_getname blob, kept from wireup so it can be handed
+  // out of band to a process that joins the job later.
+  std::vector<char> my_addr_blob;
   bool use_cxi_writedata;
   bool use_op_ctx;
   bool rank_from_src;
@@ -200,6 +207,7 @@ class ofi_endpoint_impl_t : public lci::endpoint_impl_t
   error_t post_get_impl(int rank, void* buffer, size_t size, mr_t mr,
                         uint64_t offset, rmr_t rmr, void* user_context,
                         bool high_priority) override;
+  void reconfigure_peers_impl() override;
 
   ofi_device_impl_t* p_ofi_device;
   int my_rank;

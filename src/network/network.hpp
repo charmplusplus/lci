@@ -42,6 +42,23 @@ class device_impl_t
   virtual size_t post_recvs_impl(void* buffers[], size_t size, size_t count,
                                  mr_t mr, void* usesr_contexts[]) = 0;
 
+  // Membership change. A backend that can add and drop peers on a live device
+  // overrides these; the defaults refuse, so a caller finds out rather than
+  // silently addressing the wrong peers. See reconfigure_peers in lci.hpp.
+  virtual std::vector<char> get_endpoint_address_impl()
+  {
+    LCI_Assert(false,
+               "This network backend does not expose its endpoint address\n");
+    return {};
+  }
+  virtual void reconfigure_peers_impl(
+      const std::vector<std::vector<char>>& peer_addrs)
+  {
+    (void)peer_addrs;
+    LCI_Assert(false,
+               "This network backend does not support membership change\n");
+  }
+
   // wrapper functions
   endpoint_t alloc_endpoint(endpoint_t::attr_t attr);
   void free_endpoint(endpoint_t endpoint);
@@ -53,6 +70,11 @@ class device_impl_t
                            void* user_context);
   inline size_t post_recvs(void* buffers[], size_t size, size_t count, mr_t mr,
                            void* usesr_contexts[]);
+
+  // Membership change, backend-agnostic half: refresh the per-rank state this
+  // layer owns, then let the backend rebuild its peer table.
+  void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
+                         int new_rank_me);
 
   // LCI layer functions
   inline void bind_packet_pool(packet_pool_t packet_pool_);
@@ -193,6 +215,16 @@ class endpoint_impl_t
   {
     return backlog_queue.is_empty();
   }
+
+  // Membership change: the backlog queue keeps one counter per rank, so it has
+  // to follow the new rank count. Only safe with nothing in flight.
+  inline void reconfigure_peers(int new_rank_n)
+  {
+    backlog_queue.resize(new_rank_n);
+    reconfigure_peers_impl();
+  }
+  // Backends refresh whatever rank state they cache per endpoint.
+  virtual void reconfigure_peers_impl() {}
   inline bool is_backlog_queue_empty(int rank) const
   {
     return backlog_queue.is_empty(rank);
