@@ -409,31 +409,57 @@ std::vector<char> ofi_device_impl_t::get_endpoint_address_impl()
 void ofi_device_impl_t::reconfigure_peers_impl(
     const std::vector<std::vector<char>>& new_peer_addrs)
 {
-  // The address vector is a flat table, so a membership change is a table
-  // rebuild: drop every current entry, then insert the new membership in its
-  // new rank order. Entries are cheap to insert and carry no connection state
-  // for the endpoint types LCI uses, so keeping the surviving ones would buy
-  // nothing over reinserting them.
+  // A membership change renumbers the table, but it does not follow that every
+  // entry has to be rebuilt. On a connection-oriented provider an address
+  // vector entry stands for a connection that has already completed its
+  // handshake, and removing it drops that connection; the next message to that
+  // peer then pays to establish it again. So carry surviving peers across
+  // unchanged and touch only what actually changed: this is what lets a
+  // process wire itself up before a membership change and still have those
+  // connections afterwards.
   // Always take the device lock, whatever the configured lock mode: this
   // rewrites state every other operation on the device reads.
   ofi_lock_guard_t lock_guard(~0ull, ~0ull, lock);
 
-  if (!peer_addrs.empty()) {
-    int ret = fi_av_remove(ofi_av, peer_addrs.data(),
-                           static_cast<size_t>(peer_addrs.size()), 0);
-    LCI_Assert(ret == 0, "fi_av_remove failed! ret = %d\n", ret);
-  }
-
   const size_t nranks = new_peer_addrs.size();
-  peer_addrs.assign(nranks, FI_ADDR_UNSPEC);
+  std::vector<fi_addr_t> next_addrs(nranks, FI_ADDR_UNSPEC);
+  std::vector<bool> kept(peer_addrs.size(), false);
+
   for (size_t i = 0; i < nranks; ++i) {
     LCI_Assert(new_peer_addrs[i].size() == my_addr_blob.size(),
                "peer %lu address is %lu bytes, expected %lu\n", i,
                new_peer_addrs[i].size(), my_addr_blob.size());
-    int ret = fi_av_insert(ofi_av, (void*)new_peer_addrs[i].data(), 1,
-                           &peer_addrs[i], 0, nullptr);
-    LCI_Assert(ret == 1, "fi_av_insert failed! ret = %d\n", ret);
+    // Is this peer one we already have an entry for, at any rank?
+    size_t found = peer_addr_blobs.size();
+    for (size_t j = 0; j < peer_addr_blobs.size(); ++j) {
+      if (!kept[j] && peer_addr_blobs[j] == new_peer_addrs[i]) {
+        found = j;
+        break;
+      }
+    }
+    if (found < peer_addr_blobs.size()) {
+      next_addrs[i] = peer_addrs[found];
+      kept[found] = true;
+    } else {
+      int ret = fi_av_insert(ofi_av, (void*)new_peer_addrs[i].data(), 1,
+                             &next_addrs[i], 0, nullptr);
+      LCI_Assert(ret == 1, "fi_av_insert failed! ret = %d\n", ret);
+    }
   }
+
+  // Whatever was not carried over has left the job.
+  std::vector<fi_addr_t> departed;
+  for (size_t j = 0; j < peer_addrs.size(); ++j) {
+    if (!kept[j] && peer_addrs[j] != FI_ADDR_UNSPEC) departed.push_back(peer_addrs[j]);
+  }
+  if (!departed.empty()) {
+    int ret = fi_av_remove(ofi_av, departed.data(),
+                           static_cast<size_t>(departed.size()), 0);
+    LCI_Assert(ret == 0, "fi_av_remove failed! ret = %d\n", ret);
+  }
+
+  peer_addrs.swap(next_addrs);
+  peer_addr_blobs = new_peer_addrs;
 }
 
 ofi_device_impl_t::~ofi_device_impl_t()

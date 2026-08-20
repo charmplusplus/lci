@@ -141,6 +141,11 @@ class ofi_device_impl_t : public lci::device_impl_t
   struct fid_cq* ofi_cq;
   struct fid_av* ofi_av;
   std::vector<fi_addr_t> peer_addrs;
+  // The raw address blob behind each entry of peer_addrs. Kept so a membership
+  // change can tell which peers are actually new: for a connection-oriented
+  // provider, reinserting an unchanged peer drops a connection that already
+  // completed its handshake.
+  std::vector<std::vector<char>> peer_addr_blobs;
   // This endpoint's own fi_getname blob, kept from wireup so it can be handed
   // out of band to a process that joins the job later.
   std::vector<char> my_addr_blob;
