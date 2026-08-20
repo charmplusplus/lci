@@ -218,6 +218,15 @@ void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
   // reconfigures each device; doing it here as well is harmless and keeps the
   // single-device case a one-liner.
   set_rank_info(new_rank_me, static_cast<int>(peer_addrs.size()));
+
+  // Collectives are matched by a sequence number that every rank advances
+  // independently, so they only line up while all ranks have run the same
+  // number of them. A rank that has just joined has run none and the ones
+  // already running have run many, so the next collective would never match.
+  // The membership change is the one moment when nothing is in flight, which
+  // makes it the place to put them back in step.
+  g_sequence_number.store(0, std::memory_order_relaxed);
+
   resolve_device(device).p_impl->reconfigure_peers(peer_addrs, new_rank_me);
 }
 
