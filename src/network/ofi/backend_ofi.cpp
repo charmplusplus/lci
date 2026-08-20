@@ -100,13 +100,6 @@ ofi_net_context_impl_t::ofi_net_context_impl_t(runtime_t runtime_, attr_t attr_)
   // LCI needs at least the 32-bit immediate in the CQ data. psm2 lists a
   // variant without CQ data (its 64-bit tag layout) first; skip it.
   hints->domain_attr->cq_data_size = sizeof(net_imm_data_t);
-#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
-#ifndef FI_HMEM
-#error "The current libfabric version does not have GPU support"
-#endif  // FI_HMEM
-  hints->caps |= FI_HMEM;
-  hints->domain_attr->mr_mode |= FI_MR_HMEM;
-#endif  // LCI_USE_CUDA || LCI_USE_HIP
 
   // Create ofi_info.
   struct fi_info* all_infos;
@@ -131,6 +124,46 @@ ofi_net_context_impl_t::ofi_net_context_impl_t(runtime_t runtime_, attr_t attr_)
     LCI_Assert(false, "Cannot find OFI device/domain %s\n",
                attr.device_name.c_str());
   }
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+#ifndef FI_HMEM
+#error "The current libfabric version does not have GPU support"
+#endif  // FI_HMEM
+  // Whether device memory can be registered is a property of the provider
+  // chosen above, not a criterion for choosing one. Asking for FI_HMEM in the
+  // first query would narrow the list to providers that support it, and on a
+  // host where only shared memory does (shm, as on a g4dn without EFA) LCI
+  // would pick shm and never reach another node. So ask the chosen provider
+  // and domain whether it supports FI_HMEM, which has to be paired with
+  // FI_MR_HMEM in mr_mode or libfabric matches nothing. If it does not, device
+  // buffers are staged through host memory: register_memory backs them with a
+  // host shadow instead of handing the device pointer to the NIC.
+  {
+    free(hints->fabric_attr->prov_name);
+    hints->fabric_attr->prov_name =
+        strdup(selected_info->fabric_attr->prov_name);
+    free(hints->domain_attr->name);
+    hints->domain_attr->name = strdup(selected_info->domain_attr->name);
+    hints->caps |= FI_HMEM;
+    hints->domain_attr->mr_mode |= FI_MR_HMEM;
+    struct fi_info* hmem_infos;
+    ret = fi_getinfo(FI_VERSION(1, 6), nullptr, nullptr, 0, hints, &hmem_infos);
+    if (ret == 0) {
+      fi_freeinfo(all_infos);
+      all_infos = hmem_infos;
+      selected_info = hmem_infos;
+      can_register_device_memory = true;
+    } else {
+      LCI_Log(LOG_INFO, "ofi",
+              "Provider %s cannot register device memory (%s); device "
+              "buffers will be staged through host memory\n",
+              selected_info->fabric_attr->prov_name,
+              fi_strerror(ret < 0 ? -ret : ret));
+      hints->caps &= ~(uint64_t)FI_HMEM;
+      hints->domain_attr->mr_mode &= ~FI_MR_HMEM;
+      can_register_device_memory = false;
+    }
+  }
+#endif  // LCI_USE_CUDA || LCI_USE_HIP
   ofi_info = fi_dupinfo(selected_info);
   fi_freeinfo(all_infos);
   // The CQ data carries the sender's rank in its upper 32 bits. With less
@@ -422,6 +455,36 @@ endpoint_t ofi_device_impl_t::alloc_endpoint_impl(endpoint_t::attr_t attr)
 mr_t ofi_device_impl_t::register_memory_impl(void* buffer, size_t size,
                                              bool allow_fail)
 {
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  void* host_shadow = nullptr;
+  void* device_address = nullptr;
+  {
+    auto* p_net_context =
+        static_cast<ofi_net_context_impl_t*>(net_context.p_impl);
+    if (!p_net_context->can_register_device_memory) {
+      auto attr = accelerator::get_buffer_attr(buffer);
+      if (attr.type == accelerator::buffer_type_t::DEVICE) {
+        // The provider will not take this pointer, so register a host buffer
+        // in its place and keep the device pointer to reconcile against.
+        host_shadow = malloc(size);
+        LCI_Assert(host_shadow, "Failed to allocate a %lu-byte staging buffer\n",
+                   size);
+        device_address = buffer;
+        // Seed the shadow now, synchronously, and note why it cannot be
+        // deferred: a registered buffer may be read by a remote one-sided
+        // operation at any moment after its key reaches the peer, and there is
+        // no handshake in that path to hide a copy behind. The caller's
+        // contract is the usual one for one-sided reads, that the source is
+        // not modified while it is published, so seeding at registration is
+        // the correct moment. Inbound staging, where LCI does control the
+        // timing, is asynchronous; see progress_read.
+        accelerator::memcpy_d2h(host_shadow, buffer, size);
+        buffer = host_shadow;
+      }
+    }
+  }
+#endif  // LCI_USE_CUDA || LCI_USE_HIP
+
   uint64_t rdma_key;
   if (ofi_domain_attr->mr_mode & FI_MR_PROV_KEY) {
     rdma_key = 0;
@@ -460,6 +523,14 @@ mr_t ofi_device_impl_t::register_memory_impl(void* buffer, size_t size,
 #endif
 #endif
   }
+  if (host_shadow) {
+    // The registration covers the host shadow, so the block above described
+    // host memory. Describe the caller's buffer instead: the protocol layer
+    // reads acc_attr to decide that a buffer is device memory, which must
+    // never be copied with a host memcpy and always goes zero-copy, through
+    // the shadow.
+    ret.get_impl()->acc_attr = accelerator::get_buffer_attr(device_address);
+  }
 #endif  // LCI_USE_CUDA || LCI_USE_HIP
 
   struct fid_mr* ofi_mr;
@@ -481,10 +552,17 @@ mr_t ofi_device_impl_t::register_memory_impl(void* buffer, size_t size,
               "%s\n",
               buffer, size, fi_strerror(err < 0 ? -err : err));
       delete static_cast<ofi_mr_impl_t*>(ret.p_impl);
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+      free(host_shadow);
+#endif
       return mr_t();
     }
   }
   static_cast<ofi_mr_impl_t*>(ret.p_impl)->ofi_mr = ofi_mr;
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  ret.p_impl->host_shadow = host_shadow;
+  ret.p_impl->device_address = device_address;
+#endif
   return ret;
 }
 
@@ -495,6 +573,11 @@ void ofi_device_impl_t::deregister_memory_impl(mr_impl_t* mr_impl)
     ofi_lock_guard_t lock_guard(ofi_lock_mode, LCI_NET_LOCK_MR, lock);
     FI_SAFECALL(fi_close(&p_ofi_mr->ofi_mr->fid));
   }
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  if (p_ofi_mr->host_shadow) {
+    free(p_ofi_mr->host_shadow);
+  }
+#endif
   delete p_ofi_mr;
 }
 

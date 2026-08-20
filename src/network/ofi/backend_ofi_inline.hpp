@@ -224,6 +224,15 @@ inline error_t ofi_endpoint_impl_t::post_send_impl(int rank, void* buffer,
                                                    bool /*high_priority*/)
 {
   LCI_OFI_CS_TRY_ENTER(LCI_NET_TRYLOCK_SEND, errorcode_t::retry_lock);
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  if (!mr.is_empty() && mr.p_impl->host_shadow) {
+    // Staged registration: the bytes the provider can reach live in the
+    // shadow, seeded when the buffer was registered.
+    buffer = static_cast<char*>(mr.p_impl->host_shadow) +
+             (static_cast<char*>(buffer) -
+              static_cast<char*>(mr.p_impl->device_address));
+  }
+#endif
   void* ctx = p_ofi_device->wrap_context(user_context, net_opcode_t::SEND);
   ssize_t ret = fi_senddata(ofi_ep, buffer, size, ofi_detail::get_mr_desc(mr),
                             rank_cq_bits | imm_data, peer_addrs[rank], ctx);
@@ -290,6 +299,16 @@ inline error_t ofi_endpoint_impl_t::post_put_impl(int rank, void* buffer,
   struct fi_rma_iov riov;
   void* desc = ofi_detail::get_mr_desc(mr);
   iov.iov_base = buffer;
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  // A staged registration covers a host buffer, not the caller's device
+  // pointer, so the read has to land there. progress_read copies it on to the
+  // device once the transfer completes.
+  if (!mr.is_empty() && mr.p_impl->host_shadow) {
+    iov.iov_base = static_cast<char*>(mr.p_impl->host_shadow) +
+                   (static_cast<char*>(buffer) -
+                    static_cast<char*>(mr.p_impl->device_address));
+  }
+#endif
   iov.iov_len = size;
   msg.msg_iov = &iov;
   msg.desc = &desc;
@@ -418,6 +437,16 @@ inline error_t ofi_endpoint_impl_t::post_putImm_impl(
   struct fi_rma_iov riov;
   void* desc = ofi_detail::get_mr_desc(mr);
   iov.iov_base = buffer;
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  // A staged registration covers a host buffer, not the caller's device
+  // pointer, so the read has to land there. progress_read copies it on to the
+  // device once the transfer completes.
+  if (!mr.is_empty() && mr.p_impl->host_shadow) {
+    iov.iov_base = static_cast<char*>(mr.p_impl->host_shadow) +
+                   (static_cast<char*>(buffer) -
+                    static_cast<char*>(mr.p_impl->device_address));
+  }
+#endif
   iov.iov_len = size;
   msg.msg_iov = &iov;
   msg.desc = &desc;
@@ -459,6 +488,16 @@ inline error_t ofi_endpoint_impl_t::post_get_impl(int rank, void* buffer,
   struct fi_rma_iov riov;
   void* desc = ofi_detail::get_mr_desc(mr);
   iov.iov_base = buffer;
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+  // A staged registration covers a host buffer, not the caller's device
+  // pointer, so the read has to land there. progress_read copies it on to the
+  // device once the transfer completes.
+  if (!mr.is_empty() && mr.p_impl->host_shadow) {
+    iov.iov_base = static_cast<char*>(mr.p_impl->host_shadow) +
+                   (static_cast<char*>(buffer) -
+                    static_cast<char*>(mr.p_impl->device_address));
+  }
+#endif
   iov.iov_len = size;
   msg.msg_iov = &iov;
   msg.desc = &desc;

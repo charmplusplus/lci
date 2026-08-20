@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: NCSA
 
 #include <cuda.h>
+#include <cuda_runtime.h>
+#include <mutex>
+#include <vector>
 #include "lci_internal.hpp"
 
 #define CUDA_CHECK(call)                                                \
@@ -57,11 +60,11 @@ bool check_GPUDirectRDMA_support()
   int is_cuda_support_gdr = 0;
 #if CUDART_VERSION >= 11030
   int driverVersion;
-  CUDACHECK(cudaDriverGetVersion(&driverVersion));
+  CUDA_CHECK(cudaDriverGetVersion(&driverVersion));
   if (driverVersion >= 11030) {
     int cudaDev;
-    CUDACHECK(cudaGetDevice(&cudaDev));
-    CUDACHECK(cudaDeviceGetAttribute(
+    CUDA_CHECK(cudaGetDevice(&cudaDev));
+    CUDA_CHECK(cudaDeviceGetAttribute(
         &is_cuda_support_gdr, cudaDevAttrGPUDirectRDMASupported, cudaDev));
   } else
 #endif
@@ -84,7 +87,7 @@ bool check_dmabuf_support()
 
 #if CUDART_VERSION >= 11070
   int driverVersion;
-  CUDACHECK(cudaDriverGetVersion(&driverVersion));
+  CUDA_CHECK(cudaDriverGetVersion(&driverVersion));
   if (driverVersion >= 11070) {
     CUdevice dev;
     CU_CHECK(cuDeviceGet(&dev, 0));
@@ -180,9 +183,10 @@ void initialize()
   // Purely for logging information
   details::check_GPUDirectRDMA_support();
   details::check_dmabuf_support();
+  staging_initialize();
 }
 
-void finalize() {}
+void finalize() { staging_finalize(); }
 
 buffer_attr_t get_buffer_attr(const void* ptr)
 {
@@ -231,6 +235,122 @@ buffer_attr_t get_buffer_attr(const void* ptr)
     }
   }
   return attr_ret;
+}
+
+void memcpy_d2h(void* dst, const void* src, size_t size)
+{
+  CUDA_CHECK(cudaMemcpy(dst, src, size, cudaMemcpyDeviceToHost));
+}
+
+void memcpy_h2d(void* dst, const void* src, size_t size)
+{
+  CUDA_CHECK(cudaMemcpy(dst, src, size, cudaMemcpyHostToDevice));
+}
+
+namespace
+{
+// One stream owned by LCI, so staging never serializes against, or is
+// serialized by, whatever streams the application is using. Non-blocking so it
+// does not implicitly synchronize with the legacy default stream either.
+cudaStream_t g_staging_stream = nullptr;
+bool g_staging_ready = false;
+
+struct stage_slot_t {
+  cudaEvent_t event;
+  bool in_use;
+};
+
+// A fixed pool rather than an event per operation: creating and destroying
+// CUDA events costs more than the copies being tracked at these sizes.
+constexpr size_t STAGE_POOL_SIZE = 256;
+std::vector<stage_slot_t> g_stage_pool;
+std::mutex g_stage_lock;
+
+stage_slot_t* acquire_slot()
+{
+  std::lock_guard<std::mutex> guard(g_stage_lock);
+  if (!g_staging_ready) return nullptr;
+  for (auto& slot : g_stage_pool) {
+    if (!slot.in_use) {
+      slot.in_use = true;
+      return &slot;
+    }
+  }
+  return nullptr;
+}
+}  // namespace
+
+void staging_initialize()
+{
+  std::lock_guard<std::mutex> guard(g_stage_lock);
+  if (g_staging_ready) return;
+  CUDA_CHECK(cudaStreamCreateWithFlags(&g_staging_stream, cudaStreamNonBlocking));
+  g_stage_pool.resize(STAGE_POOL_SIZE);
+  for (auto& slot : g_stage_pool) {
+    CUDA_CHECK(cudaEventCreateWithFlags(&slot.event, cudaEventDisableTiming));
+    slot.in_use = false;
+  }
+  g_staging_ready = true;
+  LCI_Log(LOG_INFO, "cuda", "Async staging engine ready (%zu slots)\n",
+          STAGE_POOL_SIZE);
+}
+
+void staging_finalize()
+{
+  std::lock_guard<std::mutex> guard(g_stage_lock);
+  if (!g_staging_ready) return;
+  g_staging_ready = false;
+  for (auto& slot : g_stage_pool) {
+    cudaEventDestroy(slot.event);
+  }
+  g_stage_pool.clear();
+  cudaStreamDestroy(g_staging_stream);
+  g_staging_stream = nullptr;
+}
+
+namespace
+{
+stage_handle_t stage_start(void* dst, const void* src, size_t size,
+                           cudaMemcpyKind kind)
+{
+  stage_slot_t* slot = acquire_slot();
+  if (!slot) return nullptr;
+  cudaError_t err = cudaMemcpyAsync(dst, src, size, kind, g_staging_stream);
+  if (err != cudaSuccess) {
+    std::lock_guard<std::mutex> guard(g_stage_lock);
+    slot->in_use = false;
+    return nullptr;
+  }
+  CUDA_CHECK(cudaEventRecord(slot->event, g_staging_stream));
+  return static_cast<stage_handle_t>(slot);
+}
+}  // namespace
+
+stage_handle_t stage_start_d2h(void* dst, const void* src, size_t size)
+{
+  return stage_start(dst, src, size, cudaMemcpyDeviceToHost);
+}
+
+stage_handle_t stage_start_h2d(void* dst, const void* src, size_t size)
+{
+  return stage_start(dst, src, size, cudaMemcpyHostToDevice);
+}
+
+bool stage_query(stage_handle_t handle)
+{
+  if (!handle) return true;
+  cudaError_t err = cudaEventQuery(static_cast<stage_slot_t*>(handle)->event);
+  if (err == cudaSuccess) return true;
+  if (err == cudaErrorNotReady) return false;
+  LCI_Assert(false, "cudaEventQuery failed: %s\n", cudaGetErrorString(err));
+  return true;
+}
+
+void stage_release(stage_handle_t handle)
+{
+  if (!handle) return;
+  std::lock_guard<std::mutex> guard(g_stage_lock);
+  static_cast<stage_slot_t*>(handle)->in_use = false;
 }
 
 int get_dmabuf_fd(const void* ptr, size_t size, uint64_t* offset)

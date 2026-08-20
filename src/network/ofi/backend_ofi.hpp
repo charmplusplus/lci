@@ -107,6 +107,9 @@ class ofi_net_context_impl_t : public lci::net_context_impl_t
   // immediate, so the rank comes from FI_SOURCE (with an FI_AV_TABLE, the
   // source fi_addr is the rank)
   bool rank_from_src;
+  // False when no provider offering FI_HMEM could be found, in which case
+  // device buffers are staged through host memory rather than registered.
+  bool can_register_device_memory = false;
 };
 
 class ofi_device_impl_t : public lci::device_impl_t

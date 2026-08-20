@@ -137,6 +137,12 @@ class mr_impl_t
 #if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
   accelerator::buffer_attr_t acc_attr;
   int dmabuf_fd;
+  // Host staging, used when the provider cannot register device memory. The
+  // registration then covers host_shadow, and device_address is the user's
+  // real buffer, so a transfer can be reconciled between the two. Null on a
+  // direct registration, which is the normal case.
+  void* host_shadow = nullptr;
+  void* device_address = nullptr;
 #endif  // LCI_USE_CUDA || LCI_USE_HIP
   // If non-null, this MR is managed by the registration cache and this points
   // to the owning ucs_rcache_region_t.

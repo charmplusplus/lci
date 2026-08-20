@@ -171,6 +171,28 @@ buffer_attr_t get_buffer_attr(const void* ptr)
   return attr_ret;
 }
 
+void memcpy_d2h(void* dst, const void* src, size_t size)
+{
+  HIP_CHECK(hipMemcpy(dst, src, size, hipMemcpyDeviceToHost));
+}
+
+void memcpy_h2d(void* dst, const void* src, size_t size)
+{
+  HIP_CHECK(hipMemcpy(dst, src, size, hipMemcpyHostToDevice));
+}
+
+// The asynchronous staging engine is currently implemented for CUDA only.
+// Returning a null handle from stage_start_* is the documented way to say "not
+// available"; every caller falls back to the synchronous copy, so HIP builds
+// stage correctly, just without overlap. Implementing this mirrors the CUDA
+// version: a private non-blocking stream plus a pool of hipEvents.
+void staging_initialize() {}
+void staging_finalize() {}
+stage_handle_t stage_start_d2h(void*, const void*, size_t) { return nullptr; }
+stage_handle_t stage_start_h2d(void*, const void*, size_t) { return nullptr; }
+bool stage_query(stage_handle_t) { return true; }
+void stage_release(stage_handle_t) {}
+
 int get_dmabuf_fd(const void* ptr, size_t size, uint64_t* offset)
 {
   int dmabuf_fd = -1;

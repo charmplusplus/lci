@@ -1,6 +1,8 @@
 // Copyright (c) 2025 The LCI Project Authors
 // SPDX-License-Identifier: NCSA
 
+#include <mutex>
+#include <vector>
 #include "lci_internal.hpp"
 
 namespace lci
@@ -221,6 +223,69 @@ void progress_remote_write(runtime_t runtime, const net_status_t& net_status)
   }
 }
 
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+namespace
+{
+// Inbound staging: a read (or receive) that landed in a host shadow still has
+// to reach the caller's device buffer. Unlike the outbound direction, LCI owns
+// the timing here, so the copy runs asynchronously and the operation is only
+// completed once it has finished. Deferring this way keeps the PCIe transfer
+// off the progress engine, which would otherwise block every other completion
+// behind it.
+struct pending_stage_t {
+  accelerator::stage_handle_t handle;
+  internal_context_t* ctx;
+};
+std::vector<pending_stage_t> g_pending_stages;
+std::mutex g_pending_stages_lock;
+
+// Returns true when the completion was deferred and must not be signalled yet.
+bool defer_inbound_staging(internal_context_t* ctx)
+{
+  if (ctx->mr.is_empty() || !ctx->mr.p_impl->host_shadow) return false;
+  char* shadow = static_cast<char*>(ctx->mr.p_impl->host_shadow) +
+                 (static_cast<char*>(ctx->buffer) -
+                  static_cast<char*>(ctx->mr.p_impl->device_address));
+  auto handle = accelerator::stage_start_h2d(ctx->buffer, shadow, ctx->size);
+  if (!handle) {
+    // The pool is exhausted or async staging is unavailable on this platform.
+    // Copy synchronously rather than fail: slower, still correct.
+    accelerator::memcpy_h2d(ctx->buffer, shadow, ctx->size);
+    return false;
+  }
+  std::lock_guard<std::mutex> guard(g_pending_stages_lock);
+  g_pending_stages.push_back({handle, ctx});
+  return true;
+}
+}  // namespace
+
+void progress_staging()
+{
+  std::vector<internal_context_t*> ready;
+  {
+    std::lock_guard<std::mutex> guard(g_pending_stages_lock);
+    if (g_pending_stages.empty()) return;
+    for (size_t i = 0; i < g_pending_stages.size();) {
+      if (accelerator::stage_query(g_pending_stages[i].handle)) {
+        accelerator::stage_release(g_pending_stages[i].handle);
+        ready.push_back(g_pending_stages[i].ctx);
+        g_pending_stages[i] = g_pending_stages.back();
+        g_pending_stages.pop_back();
+      } else {
+        ++i;
+      }
+    }
+  }
+  // Signal outside the lock: a completion handler may post new work, and that
+  // work can stage again.
+  for (auto* ctx : ready) {
+    free_ctx_and_signal_comp(ctx);
+  }
+}
+#else
+void progress_staging() {}
+#endif  // LCI_USE_CUDA || LCI_USE_HIP
+
 void progress_read(const net_status_t& net_status)
 {
   LCI_PCOUNTER_ADD(net_read_comp, 1)
@@ -245,6 +310,9 @@ void progress_read(const net_status_t& net_status)
              internal_ctx->packet_to_free->get_payload_address(),
              internal_ctx->size);
     }
+#if defined(LCI_USE_CUDA) || defined(LCI_USE_HIP)
+    if (defer_inbound_staging(internal_ctx)) return;
+#endif
     free_ctx_and_signal_comp(internal_ctx);
   }
 }
@@ -362,6 +430,10 @@ error_t progress_x::call_impl(runtime_t runtime, device_t device,
     while (endpoint.get_impl()->progress_backlog_queue())
       error = errorcode_t::done;
   }
+  // Complete any inbound staging copies that have finished. Done before
+  // polling the network so an operation whose copy landed during the last
+  // interval is signalled promptly rather than a poll later.
+  progress_staging();
   // poll device completion queue
   net_status_t statuses[LCI_BACKEND_MAX_POLLS];
   size_t ret = device.get_impl()->poll_comp(statuses, LCI_BACKEND_MAX_POLLS);
