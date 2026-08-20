@@ -358,6 +358,10 @@ if(NOT LCI_WITH_LCT_ONLY)
     else()
       target_link_libraries(LCI PRIVATE CUDA::cuda_driver)
     endif()
+    # The runtime API as well as the driver API: host staging uses
+    # cudaMemcpyAsync, streams and events, and the version-gated capability
+    # probes call cudaDriverGetVersion and friends.
+    target_link_libraries(LCI PRIVATE CUDA::cudart)
 
     set_target_cuda_standard(LCI STANDARD ${LCI_CUDA_STANDARD})
     set_target_cuda_architectures(LCI ARCHITECTURES ${LCI_CUDA_ARCH})
