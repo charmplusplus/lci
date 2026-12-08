@@ -665,14 +665,29 @@ int get_rank_me();
 int get_rank_n();
 /**
  * @ingroup LCI_BASIC
+ * @brief Whether a device can change its set of peers in place.
+ * @details True when @ref reconfigure_peers can be used on the device. It is
+ * false on backends that do not implement membership change (IBV), on OFI
+ * providers whose CQ data is too small to carry the source rank (the rank is
+ * then the source address's index in an FI_AV_TABLE, which a membership change
+ * cannot preserve), and on devices with the shared-memory transport enabled.
+ * The answer is fixed once the device exists, so a runtime can ask at startup.
+ * @param device The device to ask about. Empty means the runtime's default.
+ * @return true if @ref get_endpoint_address and @ref reconfigure_peers work on
+ * the device.
+ */
+bool supports_reconfigure_peers(device_t device = device_t());
+/**
+ * @ingroup LCI_BASIC
  * @brief Get this process's network endpoint address for a device.
  * @details The returned blob is what a peer needs in order to address this
  * process, in a form only the network backend understands. It exists so that a
  * process joining a running job can be given the addresses of the processes
  * already in it, and can hand out its own, without a second pass through the
- * bootstrap. Currently implemented by the OFI backend.
+ * bootstrap.
  * @param device The device to report. Empty means the runtime's default.
- * @return The address blob.
+ * @return The address blob, or an empty vector if
+ * @ref supports_reconfigure_peers is false for the device.
  */
 std::vector<char> get_endpoint_address(device_t device = device_t());
 /**
@@ -695,15 +710,29 @@ void set_rank_info(int new_rank_me, int new_rank_n);
  * The caller is responsible for agreeing on the new membership out of band and
  * for quiescing communication first: every rank must have no operations in
  * flight and an empty backlog queue, since anything outstanding names a rank in
- * the old numbering. Every process in both the old and the new membership must
- * make the same call, and no process may send until all of them have returned.
+ * the old numbering. Every process in the new membership, including one that
+ * joins, must make the call with the same `peer_addrs`, and no process may send
+ * until all of them have returned. A process that leaves does not make the
+ * call and must not communicate with the new membership.
+ *
+ * The call also resets the collective sequence number, so the members run
+ * their next collective in step whatever each ran before.
+ *
+ * Bootstrap state is not changed: allocating a device or an endpoint after a
+ * membership change still synchronizes over the launch-time process set, so
+ * allocate every device and endpoint before the first change.
+ *
+ * If @ref supports_reconfigure_peers is false for the device, the call changes
+ * nothing and returns false.
  *
  * @param peer_addrs The new membership, in new rank order, each entry as
  *        returned by @ref get_endpoint_address on that process.
  * @param new_rank_me This process's rank in the new membership.
  * @param device The device to reconfigure. Empty means the runtime's default.
+ * @return true if the peer set was replaced, false if the device does not
+ * support membership change.
  */
-void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
+bool reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
                        int new_rank_me, device_t device = device_t());
 /**
  * @ingroup LCI_BASIC

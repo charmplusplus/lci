@@ -356,6 +356,18 @@ ofi_device_impl_t::ofi_device_impl_t(net_context_t context_,
   // LCT_pmi_barrier();
 }
 
+bool ofi_device_impl_t::supports_reconfigure_peers_impl() const
+{
+  // With rank_from_src the address vector is an FI_AV_TABLE and the source
+  // rank of a receive is its source fi_addr, which holds only while rank i was
+  // inserted i-th into an empty table. After fi_av_remove plus fi_av_insert
+  // the table's indices no longer restart at 0, and the address vector cannot
+  // be replaced on an enabled endpoint, so a membership change would make
+  // every receive report the wrong rank. Refuse it in that mode (providers
+  // with 4-byte CQ data, such as native psm2).
+  return !rank_from_src;
+}
+
 std::vector<char> ofi_device_impl_t::get_endpoint_address_impl()
 {
   return my_addr_blob;

@@ -43,14 +43,12 @@ class device_impl_t
                                  mr_t mr, void* usesr_contexts[]) = 0;
 
   // Membership change. A backend that can add and drop peers on a live device
-  // overrides these; the defaults refuse, so a caller finds out rather than
-  // silently addressing the wrong peers. See reconfigure_peers in lci.hpp.
-  virtual std::vector<char> get_endpoint_address_impl()
-  {
-    LCI_Assert(false,
-               "This network backend does not expose its endpoint address\n");
-    return {};
-  }
+  // overrides all three; the defaults report no support. See
+  // reconfigure_peers in lci.hpp.
+  virtual bool supports_reconfigure_peers_impl() const { return false; }
+  virtual std::vector<char> get_endpoint_address_impl() { return {}; }
+  // Reached only through reconfigure_peers below, which checks
+  // supports_reconfigure_peers() first.
   virtual void reconfigure_peers_impl(
       const std::vector<std::vector<char>>& peer_addrs)
   {
@@ -71,8 +69,11 @@ class device_impl_t
   inline size_t post_recvs(void* buffers[], size_t size, size_t count, mr_t mr,
                            void* usesr_contexts[]);
 
-  // Membership change, backend-agnostic half: refresh the per-rank state this
+  // Membership change, backend-agnostic half: whether this device can change
+  // its peer set at all (the backend, and anything layered on it that keeps
+  // its own rank map), and the change itself: refresh the per-rank state this
   // layer owns, then let the backend rebuild its peer table.
+  bool supports_reconfigure_peers() const;
   void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
                          int new_rank_me);
 

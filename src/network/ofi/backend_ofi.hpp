@@ -127,6 +127,7 @@ class ofi_device_impl_t : public lci::device_impl_t
   size_t post_recvs_impl(void* buffers[], size_t size, size_t count, mr_t mr,
                          void* usesr_contexts[]) override;
 
+  bool supports_reconfigure_peers_impl() const override;
   std::vector<char> get_endpoint_address_impl() override;
   void reconfigure_peers_impl(
       const std::vector<std::vector<char>>& peer_addrs) override;

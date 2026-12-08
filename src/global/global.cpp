@@ -193,9 +193,16 @@ device_t resolve_device(device_t device)
 }
 }  // namespace
 
+bool supports_reconfigure_peers(device_t device)
+{
+  return resolve_device(device).p_impl->supports_reconfigure_peers();
+}
+
 std::vector<char> get_endpoint_address(device_t device)
 {
-  return resolve_device(device).p_impl->get_endpoint_address_impl();
+  device_impl_t* p_device = resolve_device(device).p_impl;
+  if (!p_device->supports_reconfigure_peers()) return {};
+  return p_device->get_endpoint_address_impl();
 }
 
 void set_rank_info(int new_rank_me, int new_rank_n)
@@ -209,9 +216,23 @@ void set_rank_info(int new_rank_me, int new_rank_n)
   LCT_set_rank(g_rank_me);
 }
 
-void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
+bool reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
                        int new_rank_me, device_t device)
 {
+  // Refuse before touching anything, so a caller that did not ask first can
+  // still fall back (for example, to a restart) with the job as it was.
+  device = resolve_device(device);
+  device_impl_t* p_device = device.p_impl;
+  if (!p_device->supports_reconfigure_peers()) {
+    LCI_Log(LOG_INFO, "network",
+            "Device %d does not support membership change; refused\n",
+            device.get_attr_uid());
+    return false;
+  }
+  for (size_t i = 0; i < peer_addrs.size(); ++i) {
+    LCI_Assert(!peer_addrs[i].empty(), "peer %lu has an empty address\n", i);
+  }
+
   // The rank the rest of LCI reads changes before the backend rebuilds its
   // table, so everything the rebuild touches sees the new identity. With
   // several devices the caller sets it once through set_rank_info and then
@@ -227,7 +248,8 @@ void reconfigure_peers(const std::vector<std::vector<char>>& peer_addrs,
   // makes it the place to put them back in step.
   g_sequence_number.store(0, std::memory_order_relaxed);
 
-  resolve_device(device).p_impl->reconfigure_peers(peer_addrs, new_rank_me);
+  p_device->reconfigure_peers(peer_addrs, new_rank_me);
+  return true;
 }
 
 global_attr_t get_g_default_attr() { return g_default_attr; }

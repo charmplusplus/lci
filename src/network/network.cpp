@@ -49,6 +49,16 @@ void device_impl_t::free_endpoint(endpoint_t endpoint)
   delete endpoint.p_impl;
 }
 
+bool device_impl_t::supports_reconfigure_peers() const
+{
+#if LCI_WITH_SHM
+  // The shared-memory transport keeps its own map from launch-time ranks to
+  // local slots and routes sends by it; nothing renumbers that map yet.
+  if (shm::is_enabled(shm_device)) return false;
+#endif
+  return supports_reconfigure_peers_impl();
+}
+
 void device_impl_t::reconfigure_peers(
     const std::vector<std::vector<char>>& peer_addrs, int new_rank_me)
 {
