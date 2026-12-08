@@ -502,8 +502,13 @@ ofi_endpoint_impl_t::ofi_endpoint_impl_t(device_t device_, attr_t attr_)
 void ofi_endpoint_impl_t::reconfigure_peers_impl()
 {
   // peer_addrs is a reference to the device's table, so it follows the rebuild
-  // on its own; only the cached rank has to be refreshed.
+  // on its own; the cached rank, and the CQ data derived from it, have to be
+  // refreshed. Every send stamps rank_cq_bits into the upper half of its CQ
+  // data, and the receiver takes the source rank from there, so a stale value
+  // makes every message after an interior renumbering arrive from the wrong
+  // rank.
   my_rank = get_rank_me();
+  rank_cq_bits = p_ofi_device->rank_from_src ? 0 : (uint64_t)my_rank << 32;
 }
 
 ofi_endpoint_impl_t::~ofi_endpoint_impl_t() {}
