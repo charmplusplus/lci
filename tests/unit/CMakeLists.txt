@@ -37,5 +37,6 @@ endif()
 
 add_subdirectory(loopback)
 add_subdirectory(collective)
+add_subdirectory(reconfigure)
 add_subdirectory(cxx11)
 add_subdirectory(accelerator)
